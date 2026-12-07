@@ -171,7 +171,7 @@ body[data-screen=table] .pips i{width:clamp(9px,calc(var(--o)*.125),12px);height
     <button class="gmcorner" id="gmenter" type="button">Game master</button>
     <div class="lives-row" aria-hidden="true"><span class="bulb"></span><span class="bulb"></span><span class="bulb"></span><span class="bulb off"></span><span class="bulb off"></span></div>
     <p class="hint">Everyone starts with lights. Every “I have” dims one. Each player also gets one secret snowball.</p>
-    <p class="hint" style="opacity:.55;font-size:.75rem">Version: Nov 21, 02:43 UTC</p>
+    <p class="hint" style="opacity:.55;font-size:.75rem">Version: Dec 07, 22:21 UTC</p>
   </section>
 
   <section id="join" class="hidden">
@@ -308,9 +308,12 @@ const seatOf=id=>{for(const [n,u] of ent(SE))if(u===id)return +n;return null};
 const plist=()=>ent(P).map(([id,p])=>({...p,id,lives:p.lives??0,seat:seatOf(id)}));
 const me=()=>uid&&P[uid]?plist().find(p=>p.id===uid):null;
 const banned=()=>!!BAN[uid]&&(G.round>0||G.phase!=='lobby');
-const isP=()=>role==='player',MAX=()=>G.max||5,DUR=()=>G.dur||19000;
+const isP=()=>role==='player',MAX=()=>G.max||5,DUR=()=>G.dur||qms();
 const aliveList=()=>plist().filter(p=>p.seat!==null&&p.lives>0&&!p.dq);
-const Q_MS=19000,HIT_MS=10000;
+const QMIN=10,QMAX=60;
+const qsec=()=>{const n=Math.round(Number(G.qsec));return n>=QMIN&&n<=QMAX?n:19};
+const qms=()=>qsec()*1000,hitMs=()=>Math.max(8,Math.min(20,Math.round(qsec()/2)))*1000,warnMs=()=>Math.min(5000,DUR()/3);
+const gameStarted=()=>G.round>0||(G.phase&&G.phase!=='lobby');
 const clean=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
 const ready=a=>new Promise(r=>{const u=onAuthStateChanged(a,x=>{u();r(x)})});
 const gerr=m=>{$('#gerr').textContent=m};
@@ -324,7 +327,7 @@ const sched=()=>{if(!tk){tk=1;if(document.hidden)setTimeout(runChanged,50);else 
 function listen(path,fn,quiet){onValue(ref(db,path),s=>{fn(s.val());if(!quiet)sched()},e=>console.warn(path,e.code))}
 function attach(){
   onValue(ref(db,'.info/serverTimeOffset'),s=>{offset=s.val()||0});
-  listen('game',v=>{G=v||{phase:'lobby',round:0,seq:0,max:5,snowOn:true,dur:19000};gotG=true});listen('players',v=>{P=v||{};gotP=true});listen('seats',v=>{SE=v||{}});
+  listen('game',v=>{G=v||{phase:'lobby',round:0,seq:0,max:5,snowOn:true,dur:19000,qsec:19};gotG=true});listen('players',v=>{P=v||{};gotP=true});listen('seats',v=>{SE=v||{}});
   listen('banned',v=>{BAN=v||{}});listen('hostOnline',v=>{HOSTON=v});
   listen('reacts',v=>{RE=v||{};ent(RE).forEach(([id,r])=>{if(r.t!==seenR[id]){seenR[id]=r.t;const left=REACT_MS-(now()-r.t);if(left>0)setTimeout(sched,left+120)}})});
   if(isP())listen('balls/'+uid,v=>{myBall=!!v});
@@ -348,7 +351,7 @@ async function gmStart(){
 async function enterGM(){
   role='gm';screen='table';hostSince=Date.now();attach();
   const g=await get(ref(db,'game'));
-  if(!g.exists())await set(ref(db,'game'),{phase:'lobby',round:0,seq:0,max:5,snowOn:true,dur:19000});
+  if(!g.exists())await set(ref(db,'game'),{phase:'lobby',round:0,seq:0,max:5,snowOn:true,dur:19000,qsec:19});
   onValue(ref(db,'.info/connected'),s=>{if(s.val()){const r=ref(db,'hostOnline');onDisconnect(r).set(false);set(r,true)}});
   render();
 }
@@ -403,7 +406,7 @@ setInterval(()=>{
   if(G.paused)return;
   const sec=Math.ceil(left/1000);if(sec!==lastSec){lastSec=sec;if(sec>0&&sec<=3)snd.tick()}
   if(!halfDone&&left<DUR()/2){halfDone=true;if(!aiming)render()}
-  if(!warnDone&&left<5000){warnDone=true;render()}
+  if(!warnDone&&left<warnMs()){warnDone=true;render()}
 },100);
 
 // ---------- host game logic (runs only in the game master's browser)
@@ -415,7 +418,7 @@ async function begin(){
   if(!deck.length){const mx=Math.max(...al.map(p=>p.lives)),w=al.filter(p=>p.lives===mx);
     return update(ref(db),{'game/phase':'over','game/last':'We ran out of statements!','game/winners':Object.fromEntries(w.map(p=>[p.id,{name:p.name}]))})}
   const id=deck.pop();
-  await update(ref(db),{deck:deck.length?deck:null,'game/statement':BANK[id].t,'game/phase':'question','game/round':(G.round||0)+1,'game/seq':(G.seq||0)+1,'game/hit':null,'game/dur':Q_MS,'game/endsAt':now()+Q_MS,'game/last':null});
+  await update(ref(db),{deck:deck.length?deck:null,'game/statement':BANK[id].t,'game/phase':'question','game/round':(G.round||0)+1,'game/seq':(G.seq||0)+1,'game/hit':null,'game/dur':qms(),'game/endsAt':now()+qms(),'game/last':null});
 }
 function procThrow(){
   if(role!=='gm'||G.phase!=='question'||G.hit||G.paused)return;
@@ -423,7 +426,7 @@ function procThrow(){
   const pl=plist(),f=pl.find(p=>p.id===t.from),to=pl.find(p=>p.id===t.to);
   doneThrow=G.round;
   if(!(f&&to&&to.lives>0&&!to.dq&&to.seat!==null&&t.from!==t.to))return;
-  update(ref(db),{'game/hit':t.to,'game/seq':G.seq+1,'game/dur':HIT_MS,'game/endsAt':now()+HIT_MS,['balls/'+t.from]:false,['players/'+t.from+'/threw']:1,['players/'+t.to+'/hits']:(to.hits||0)+1}).catch(e=>{console.warn('snowball failed',e);setTimeout(()=>{doneThrow=-1},1500)});
+  update(ref(db),{'game/hit':t.to,'game/seq':G.seq+1,'game/dur':hitMs(),'game/endsAt':now()+hitMs(),['balls/'+t.from]:false,['players/'+t.from+'/threw']:1,['players/'+t.to+'/hits']:(to.hits||0)+1}).catch(e=>{console.warn('snowball failed',e);setTimeout(()=>{doneThrow=-1},1500)});
 }
 async function reveal(){
   if(G.phase!=='question'||busyRev===G.seq)return;busyRev=G.seq;
@@ -445,7 +448,7 @@ const online=id=>{const t=PRES[id];return typeof t==='number'&&now()-t<9000};
 const offlineList=()=>aliveList().filter(p=>!online(p.id));
 async function resume(){
   if(!G.paused||Date.now()-pauseCall<1500)return;pauseCall=Date.now();
-  const u={'game/paused':null};if(G.phase==='question')u['game/endsAt']=now()+Math.max(G.pausedRem||0,10000);
+  const u={'game/paused':null};if(G.phase==='question')u['game/endsAt']=now()+Math.min(DUR(),Math.max(G.pausedRem||0,10000));
   await update(ref(db),u);
 }
 async function dqAndResume(off){
@@ -453,7 +456,7 @@ async function dqAndResume(off){
   const u={'game/paused':null};off.forEach(p=>{u['players/'+p.id+'/dq']=1});
   const rest=aliveList().filter(p=>!off.some(o=>o.id===p.id));
   if(rest.length<=1){u['game/phase']='over';u['game/winners']=rest.length?{[rest[0].id]:{name:rest[0].name}}:null;u['game/last']='Some players were disconnected.'}
-  else if(G.phase==='question')u['game/endsAt']=now()+Math.max(G.pausedRem||0,10000);
+  else if(G.phase==='question')u['game/endsAt']=now()+Math.min(DUR(),Math.max(G.pausedRem||0,10000));
   await update(ref(db),u);
 }
 const continueNow=()=>dqAndResume(offlineList());
@@ -506,7 +509,7 @@ function stageHTML(){
   if(G.phase==='question'){
     const tgt=G.hit&&P[G.hit]?P[G.hit]:null,canAns=alive&&(!G.hit||G.hit===uid),left=G.paused?G.pausedRem:G.endsAt-now(),early=left>DUR()/2;
     let h=`<p class="big">${esc(G.statement)}</p>`+(tgt?`<p class="hit">❄️ Someone threw a snowball at ${esc(tgt.name)}! Only ${esc(tgt.name)} answers.</p>`:'')+`<div class="bar"><i id="barfill" style="width:${Math.max(0,left/DUR()*100)}%"></i></div>`;
-    if(canAns){h+=`<div class="row"><button class="btn ans safe" data-a="never" aria-pressed="${myAns==='never'}">Never did</button><button class="btn ans" data-a="have" aria-pressed="${myAns==='have'}">I have!</button></div>`+(!myAns&&left<5000&&!G.paused?'<p class="hit warnmsg">Pick now or you’ll lose a light!</p>':'');
+    if(canAns){h+=`<div class="row"><button class="btn ans safe" data-a="never" aria-pressed="${myAns==='never'}">Never did</button><button class="btn ans" data-a="have" aria-pressed="${myAns==='have'}">I have!</button></div>`+(!myAns&&left<warnMs()&&!G.paused?'<p class="hit warnmsg">Pick now or you’ll lose a light!</p>':'');
       if(!G.hit&&G.snowOn&&myBall&&(early||aiming))h+=aiming?`<p class="hint">Tap a player on the tree to hit them. <button class="link" id="cancelaim" type="button">Cancel</button></p>`:`<button class="btn sm alt" id="throwb" type="button">Throw my snowball ⛄</button>`;
       else h+=`<p class="hint">If you don’t pick, it counts as “I have”.</p>`}
     else if(alive)h+=`<p class="hint">You’re safe this round. Someone else is facing the snowball.</p>`;
@@ -516,7 +519,7 @@ function stageHTML(){
   }
   if(G.phase==='reveal')return `<p class="hint">${esc(G.statement||'')}</p><p class="big">${esc(G.last||'')}</p><p class="hint">Waiting for the next statement.</p>`;
   if(G.phase==='over'){const w=ent(G.winners).map(([,x])=>esc(x.name));if(!w.length)return `<p class="big">No winner this time.</p>`;return `<p class="big">${w.join(' &amp; ')} ${w.length>1?'win':'wins'}!</p><button class="btn sm" id="seewin" type="button">See the winner screen</button>`}
-  return `<p class="big">Please wait for the game master to start the game</p><p class="hint">${isP()?'Pick your seat on the tree while you wait. ':''}${aliveList().length} seated so far.</p>`;
+  return `<p class="big">Please wait for the game master to start the game</p><p class="hint">${isP()?'Pick your seat on the tree while you wait. ':''}${aliveList().length} seated so far. Each statement gives you ${qsec()} seconds.</p>`;
 }
 function gmHTML(){
   const n=Object.keys(BANK).length;
@@ -524,6 +527,9 @@ function gmHTML(){
   if(gmTab==='Game')h+=`<p class="hint">Round ${G.round||0}. ${G.round?DECK.length:n} of ${n} statements left. ${aliveList().length} players in play.</p><p class="hint">Connection delay to Firebase: ${ping==null?'measuring…':ping+' ms'}${ping>400?' (slow)':''}</p><div class="row"><button class="btn sm" data-act="next" ${G.phase==='question'||G.phase==='over'||G.paused?'disabled':''}>${G.round?'Next statement':'Start game'}</button><button class="btn sm alt" data-act="newgame">New game</button></div>
     ${G.paused?'<button class="btn sm" data-act="unpause">Resume without them</button>':''}
     <label for="maxl">Lights per player (applies on the next new game)</label><select id="maxl">${[3,4,5].map(k=>`<option ${k===MAX()?'selected':''}>${k}</option>`).join('')}</select>
+    <label for="qsec">Seconds per statement (${QMIN} to ${QMAX})</label>
+    <div class="gi" style="padding:0;background:none"><input id="qsec" type="number" min="${QMIN}" max="${QMAX}" step="1" value="${qsec()}" ${gameStarted()?'disabled':''} style="max-width:120px"><button data-act="saveq" ${gameStarted()?'disabled':''}>Save</button></div>
+    <p class="hint">${gameStarted()?'Locked while a game is running. Press New game to change it.':'Snowballs can be thrown in the first '+Math.round(qsec()/2)+' seconds. A player who is hit gets '+hitMs()/1000+' seconds.'}</p>
     <label><input type="checkbox" id="snowtog" ${G.snowOn?'checked':''}> Snowballs enabled</label>`;
   if(gmTab==='Players')h+=plist().map(p=>`<div class="gi"><span>${esc(p.name)} · ${p.seat===null?'no seat':'seat '+(p.seat+1)} · ${p.lives}/${MAX()} lights${PRES[p.id]?' · online':' · offline'}</span><button data-act="lm" data-id="${p.id}" aria-label="Remove a light">−</button><button data-act="lp" data-id="${p.id}" aria-label="Add a light">+</button><button class="d" data-act="rm" data-id="${p.id}">Remove</button></div>`).join('')||'<p class="hint">No players yet.</p>';
   if(gmTab==='Questions'){const items=ent(BANK);h+=`<p class="hint">${items.length} statements. Recommended: 50 to 60 for 15 to 20 players.</p><textarea id="newst" rows="4" placeholder="Never have I ever… (one per line)"></textarea><button class="btn sm" data-act="add">Add statements</button>`+items.map(([id,s],i)=>id===editId?`<div class="gi"><input id="edtxt" type="text" value="${esc(s.t)}"><button data-act="save" data-id="${id}">Save</button><button data-act="cancel">Cancel</button></div>`:`<div class="gi"><span>${i+1}. ${esc(s.t)}${G.round>0&&!DECK.includes(id)?' ✓':''}</span><button data-act="edit" data-id="${id}">Edit</button><button class="d" data-act="del" data-id="${id}">Delete</button></div>`).join('')}
@@ -544,7 +550,7 @@ function render(){
     if(lk!==rowsKey){rowsKey=lk;seatKeys=[];let n=0;$('#rows').innerHTML=rf.map(k=>`<div class="trow">${Array.from({length:k},()=>`<div class="slot"></div>`).join('')}</div>`).join('')}
     document.querySelectorAll('#rows .slot').forEach((el,k)=>{const h=seatHTML(k,by);if(seatKeys[k]!==h){seatKeys[k]=h;el.innerHTML=h}});
     const sh=stageHTML(),sk=sh.replace(/style="width:[^"]*"/,'');if(sk!==stageKey){stageKey=sk;$('#stage').innerHTML=sh}
-    $('#stage').classList.toggle('warn',G.phase==='question'&&!G.paused&&!!m&&m.seat!==null&&m.lives>0&&!m.dq&&(!G.hit||G.hit===uid)&&!myAns&&(G.endsAt-now())<5000);
+    $('#stage').classList.toggle('warn',G.phase==='question'&&!G.paused&&!!m&&m.seat!==null&&m.lives>0&&!m.dq&&(!G.hit||G.hit===uid)&&!myAns&&(G.endsAt-now())<warnMs());
     $('#seathint').textContent=isP()&&gotP&&!m?'You’re watching this game.':(m&&m.seat===null&&G.round===0?'Pick an empty ornament on the tree to take your seat.':'');
     const em=$('#emojis'),ok=m&&m.seat!==null;em.classList.toggle('hidden',!ok);
     if(ok&&!em.innerHTML)em.innerHTML=EMO.map(e=>`<button type="button" class="eb" data-e="${e}" aria-label="React ${e}">${e}</button>`).join('');
@@ -637,6 +643,7 @@ document.addEventListener('click',async e=>{
       if(!L.length){toast('Nothing new to add (empty or duplicate).');return}
       const ids=[],u={};L.forEach(t=>{const k=push(ref(db,'bank')).key;ids.push(k);u['bank/'+k]={t}});if(G.round>0||DECK.length)u.deck=shuffle(DECK.concat(ids));
       await update(ref(db),u);toast(`${L.length} statement(s) added.`)}
+    else if(act==='saveq'){if(gameStarted()){toast('Locked while a game is running.');return}const v=Number($('#qsec').value);if(!Number.isInteger(v)||v<QMIN||v>QMAX){toast(`Enter a whole number from ${QMIN} to ${QMAX} seconds.`);$('#qsec').value=qsec();return}await set(ref(db,'game/qsec'),v);toast(`Each statement now gives players ${v} seconds.`)}
     else if(act==='acct'){if(await makeHost(clean($('#nu').value),$('#np').value)){$('#nu').value='';$('#np').value=''}}
     else if(act==='logout'){await signOut(auth);location.reload()}
   }catch(err){toast('That didn’t work. Check your connection and try again.')}
